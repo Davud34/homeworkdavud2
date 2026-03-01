@@ -1,0 +1,142 @@
+from fastapi import FastAPI, Depends, HTTPException
+from sqlmodel import SQLModel, Field, create_engine, Session, select
+from typing import Optional
+from datetime import date
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+engine = create_engine(DATABASE_URL, echo=True)
+
+def create_db():
+    SQLModel.metadata.create_all(engine)
+
+def get_session():
+    with Session(engine) as session:
+        yield session
+
+
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    username: str
+    email: str
+    role: str
+    is_active: bool = True
+
+
+class House(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: int
+    title: str
+    city: str
+    price_per_night: float
+    rooms: int
+    is_available: bool = True
+
+
+class Booking(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    house_id: int
+    tenant_id: int
+    start_date: date
+    end_date: date
+    total_price: float
+    status: str
+
+
+app = FastAPI(title="RentHouse API")
+
+create_db()
+
+
+@app.post("/houses/")
+def create_house(house: House, session: Session = Depends(get_session)):
+    session.add(house)
+    session.commit()
+    session.refresh(house)
+    return house
+
+
+@app.get("/houses/search/")
+def search_houses(
+    min_price: float = None,
+    max_price: float = None,
+    city: str = None,
+    rooms: int = None,
+    session: Session = Depends(get_session)
+):
+    query = select(House).where(House.is_available == True)
+
+    if min_price:
+        query = query.where(House.price_per_night >= min_price)
+
+    if max_price:
+        query = query.where(House.price_per_night <= max_price)
+
+    if city:
+        query = query.where(House.city == city)
+
+    if rooms:
+        query = query.where(House.rooms == rooms)
+
+    houses = session.exec(query).all()
+    return houses
+
+
+@app.delete("/houses/{house_id}")
+def delete_house(house_id: int, session: Session = Depends(get_session)):
+    house = session.get(House, house_id)
+
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    house.is_available = False
+    session.add(house)
+    session.commit()
+
+    return {"message": "House deactivated successfully"}
+
+
+@app.post("/bookings/")
+def create_booking(
+    house_id: int,
+    tenant_id: int,
+    start_date: date,
+    end_date: date,
+    session: Session = Depends(get_session)
+):
+
+    if end_date < start_date:
+        raise HTTPException(
+            status_code=400,
+            detail="End date cannot be before start date"
+        )
+
+    house = session.get(House, house_id)
+
+    if not house:
+        raise HTTPException(
+            status_code=404,
+            detail="House not found"
+        )
+
+    days = (end_date - start_date).days
+    total_price = days * house.price_per_night
+
+    booking = Booking(
+        house_id=house_id,
+        tenant_id=tenant_id,
+        start_date=start_date,
+        end_date=end_date,
+        total_price=total_price,
+        status="pending"
+    )
+
+    session.add(booking)
+    session.commit()
+    session.refresh(booking)
+
+    return booking
